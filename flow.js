@@ -1,0 +1,374 @@
+/* PawSetu prototype - report flow, routing result, responder console, map, about. */
+
+function newDraft() {
+  S.draft = { step: 1, photo: null, species: null, pin: null, description: '', landmark: '', severity: 'serious' };
+  S.recDraft = S.recDraft || {};
+}
+
+function draft() {
+  if (!S.draft) newDraft();
+  return S.draft;
+}
+
+/* ---------- report ---------- */
+function reportHTML() {
+  var d = draft();
+  var h = '<div class="step-row"><div class="steps">' + [1, 2, 3].map(function (n) {
+    return '<span class="step' + (d.step === n ? ' on' : d.step > n ? ' done' : '') + '"></span>';
+  }).join('') + '</div><span class="step-cap">Step ' + d.step + ' of 3</span></div>';
+
+  if (d.step === 1) {
+    h += '<h2 class="screen-title">1. Photograph the animal</h2>' +
+      '<p class="note">In the app this is the camera. Here, pick one of the simulated photos.</p>' +
+      '<div class="photo-grid">';
+    Object.keys(PHOTOS).forEach(function (id) {
+      var p = PHOTOS[id];
+      h += '<button class="photo-pick' + (d.photo === id ? ' on' : '') + '" data-act="pickPhoto" data-id="' + id + '">' +
+        '<span class="pick-photo">' + photoTile(id) + '</span><span class="pick-label">' + p.species + '</span></button>';
+    });
+    h += '</div>';
+    h += '<div class="row"><button class="primary" data-act="next" ' + (d.photo ? '' : 'disabled') + '>Next: pin the location</button></div>';
+    h += presetBar();
+    return h;
+  }
+
+  if (d.step === 2) {
+    var zone = d.pin ? zoneFor(d.pin) : null;
+    h += '<h2 class="screen-title">2. Pin the exact spot</h2>' +
+      '<p class="note">Tap the map. The point resolves to one ward, and that ward owns the responders.</p>' +
+      '<div class="map-wrap">' + mapSVG({ pin: d.pin, zone: zone ? zone.id : null, cases: true, interactive: true }) + '</div>';
+    if (zone) {
+      h += '<div class="zone-read">' +
+        '<div class="zone-name">Point is in <b>' + zone.name + '</b></div>' +
+        '<div class="assign-row"><span class="tag">NGO</span><div><b>' + RESPONDERS[zone.ngo].org + '</b><small>will be notified</small></div></div>' +
+        '<div class="assign-row"><span class="tag gov">Govt. vet</span><div><b>' + RESPONDERS[zone.vet].person + '</b><small>' + RESPONDERS[zone.vet].org + '</small></div></div>' +
+        '</div>';
+    } else {
+      h += '<p class="note">No point picked yet.</p>';
+    }
+    h += '<div class="row"><button class="secondary" data-act="back">Back</button>' +
+      '<button class="primary" data-act="next" ' + (d.pin ? '' : 'disabled') + '>Next: describe it</button></div>';
+    h += presetBar();
+    return h;
+  }
+
+  var z2 = d.pin ? zoneFor(d.pin) : null;
+  h += '<h2 class="screen-title">3. One line about the animal</h2>' +
+    '<label class="field"><span>Landmark</span><input data-bind="landmark" value="' + esc(d.landmark) + '" placeholder="Nearest shop, gate or crossing"></label>' +
+    '<label class="field"><span>Description</span><textarea data-bind="description" rows="4" placeholder="What is wrong, how long it has been there, whether it is approachable">' + esc(d.description) + '</textarea></label>' +
+    '<div class="field"><span>How urgent</span><div class="sev-picks">' +
+      ['critical', 'serious', 'stable'].map(function (s) {
+        return '<button class="sev-pick sev-' + s + (d.severity === s ? ' on' : '') + '" data-act="sev" data-id="' + s + '">' + s + '</button>';
+      }).join('') + '</div></div>' +
+    '<div class="preview-mini">' + (z2 ? 'Goes to <b>' + RESPONDERS[z2.ngo].org + '</b> and <b>' + RESPONDERS[z2.vet].person + '</b>' : 'No location pinned') + '</div>' +
+    '<div class="row"><button class="secondary" data-act="back">Back</button>' +
+      '<button class="primary" data-act="submit">Submit report</button></div>';
+  return h;
+}
+
+function presetBar() {
+  return '<div class="presets"><div class="presets-label">No typing needed - load a demo report</div>' +
+    PRESETS.map(function (p) {
+      return '<button class="preset" data-act="preset" data-key="' + p.key + '"><b>' + p.label + '</b><span>' + p.hint + '</span></button>';
+    }).join('') + '</div>';
+}
+
+function conditionOptions(c, rd) {
+  var base = ['Critical - needs immediate care', 'Serious - stable for now', 'Stable - minor injuries', 'Healthy - no injury'];
+  var cur = (rd && rd.condition) || (c.record && c.record.condition) || '';
+  if (cur && base.indexOf(cur) < 0) base.unshift(cur);
+  return base;
+}
+
+function respLabel(k) {
+  var x = RESPONDERS[k];
+  if (!x) return k;
+  return x.role === 'NGO' ? x.org + ' (NGO)' : x.role === 'VET' ? x.person + ' (govt. vet)' : x.org;
+}
+
+function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+/* ---------- submit + duplicate check ---------- */
+function submitReport() {
+  var d = draft();
+  if (!d.pin || !d.photo) return;
+  var zone = zoneFor(d.pin);
+  var photo = PHOTOS[d.photo];
+  var landmark = d.landmark || zone.name + ' (pinned point)';
+
+  var checked = [], match = null;
+  openCases().forEach(function (c) {
+    var m = metres(d.pin, c.pin);
+    if (m > 150) return;
+    var sim = photoSim(photo.hash, PHOTOS[c.photo].hash);
+    checked.push({ id: c.id, metres: m, sim: Math.round(sim * 100), species: c.species, same: c.species === photo.species && sim >= 0.8 });
+    if (c.species === photo.species && sim >= 0.8) {
+      if (!match || m < match.metres) match = { c: c, metres: m, sim: sim };
+    }
+  });
+
+  if (match) {
+    var c = match.c;
+    c.confirmations.push({ at: S.simNow, by: 'You (demo reporter)', note: d.description || 'Same animal reported again.' });
+    c.events.push({ at: S.simNow, kind: 'merge', text: 'Duplicate report merged: ' + metres(d.pin, c.pin) + ' m away, photo match ' + Math.round(match.sim * 100) + '%, same species. Now ' + (1 + c.confirmations.length) + ' reports on one case.' });
+    S.result = { type: 'merged', caseId: c.id, metres: match.metres, sim: match.sim, checked: checked };
+  } else {
+    var id = 'PS-' + S.seq++;
+    var ncase = {
+      id: id, zone: zone.id, species: photo.species, photo: d.photo, pin: d.pin.slice(),
+      severity: d.severity, landmark: landmark, description: d.description || '(no description given)',
+      reported: S.simNow, tier: 0, tierSince: S.simNow, accepted: false, acceptedBy: null, acceptedAt: null,
+      status: 'open', confirmations: [],
+      events: [
+        { at: S.simNow, kind: 'report', text: 'Report created from a photo and a pinned location.' },
+        { at: S.simNow, kind: 'route', text: 'Routed to ' + RESPONDERS[zone.ngo].org + ' and ' + RESPONDERS[zone.vet].person + ' (' + RESPONDERS[zone.vet].org + ').' }
+      ],
+      record: null
+    };
+    S.cases.unshift(ncase);
+    S.result = { type: 'created', caseId: id, zone: zone.id, checked: checked };
+  }
+  S.draft = null;
+  save();
+  go('#/result');
+}
+
+function resultHTML() {
+  var r = S.result;
+  if (!r) return '<p>Nothing submitted yet.</p>';
+  var c = caseById(r.caseId);
+  var h = '';
+  if (r.type === 'merged') {
+    h += '<div class="result-head ok"><span class="big-mark">' + checkMark() + '</span><h2>Same animal - merged</h2>' +
+      '<p class="note">No new case was created. Your report was added to <b>' + c.id + '</b> as a confirmation.</p></div>' +
+      '<dl class="record">' +
+        '<dt>Matched case</dt><dd>' + c.id + ' &middot; ' + c.species + ' at ' + c.landmark + '</dd>' +
+        '<dt>Distance</dt><dd>' + r.metres + ' m (limit 150 m)</dd>' +
+        '<dt>Photo match</dt><dd>' + Math.round(r.sim * 100) + '% (limit 80%)</dd>' +
+        '<dt>Species</dt><dd>' + c.species.charAt(0).toUpperCase() + c.species.slice(1) + ' on both reports</dd>' +
+        '<dt>Reports on this case</dt><dd>' + (1 + c.confirmations.length) + '</dd>' +
+      '</dl>' +
+      '<p class="note">The assigned responders still see one case. Confirmations raise its priority without splitting the responders across duplicates.</p>';
+  } else {
+    var z = zoneById(r.zone);
+    h += '<div class="result-head"><span class="big-mark ok-mark">' + checkMark() + '</span><h2>Case ' + c.id + ' created</h2>' +
+      '<p class="note">Assigned to the ward that contains the pin.</p></div>' +
+      '<div class="assign">' +
+        '<div class="assign-row"><span class="tag">NGO</span><div><b>' + RESPONDERS[z.ngo].org + '</b><small>' + z.name + '</small></div></div>' +
+        '<div class="assign-row"><span class="tag gov">Govt. vet</span><div><b>' + RESPONDERS[z.vet].person + '</b><small>' + RESPONDERS[z.vet].org + '</small></div></div>' +
+      '</div>' +
+      '<p class="note">' + (ZONES.length - 1) + ' other ward teams were not notified. If nobody accepts within 30 min it escalates on its own.</p>';
+  }
+  if (r.checked && r.checked.length) {
+    h += '<div class="block"><h3>Duplicate check</h3>';
+    r.checked.forEach(function (k) {
+      h += '<div class="checked-row"><span>' + k.id + '</span><span>' + k.metres + ' m away</span><span>' + k.species + ', photo ' + k.sim + '%</span><span class="' + (k.same ? 'ok-tag' : 'no-tag') + '">' + (k.same ? 'merged' : 'kept separate') + '</span></div>';
+    });
+    h += '<p class="note">Same street is not enough. Location, species and photo all have to agree before two reports become one case.</p></div>';
+  } else {
+    h += '<div class="block"><h3>Duplicate check</h3><p class="note">No open case within 150 m of this pin, so nothing to merge with.</p></div>';
+  }
+  h += '<div class="row"><button class="primary" data-act="go" data-to="#/case/' + r.caseId + '">Open ' + r.caseId + '</button></div>';
+  return h;
+}
+
+function checkMark() {
+  return '<svg viewBox="0 0 24 24" class="tick"><path d="M4 13 l5 5 L20 6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+}
+
+/* ---------- map screen ---------- */
+function mapHTML() {
+  var d = S.mapProbe || null;
+  var zone = d ? zoneFor(d) : null;
+  var h = '<h2 class="screen-title">Jurisdiction map</h2>' +
+    '<p class="note">Schematic wards of Ghaziabad district, not to scale. Tap anywhere to see which ward owns that point and who would be notified.</p>' +
+    '<div class="map-wrap">' + mapSVG({ pin: d, zone: zone ? zone.id : null, cases: true, interactive: true }) + '</div>';
+  if (zone) {
+    h += '<div class="zone-read"><div class="zone-name">Point is in <b>' + zone.name + '</b></div>' +
+      '<div class="assign-row"><span class="tag">NGO</span><div><b>' + RESPONDERS[zone.ngo].org + '</b><small>first responder, 30 min window</small></div></div>' +
+      '<div class="assign-row"><span class="tag gov">Govt. vet</span><div><b>' + RESPONDERS[zone.vet].person + '</b><small>' + RESPONDERS[zone.vet].org + ' - 45 min window</small></div></div>' +
+      '<div class="assign-row"><span class="tag dist">District</span><div><b>' + RESPONDERS['district'].org + '</b><small>if both above stay silent</small></div></div></div>';
+  } else {
+    h += '<p class="note">Tap the map to probe a point.</p>';
+  }
+  h += '<div class="legend"><span class="pin-dot"></span> open case <span class="pin-ring"></span> point you tapped</div>';
+  return h;
+}
+
+/* ---------- responder console ---------- */
+function consoleHTML() {
+  var id = S.consoleId;
+  var r = RESPONDERS[id];
+  var h = '<h2 class="screen-title">Responder console</h2>' +
+    '<p class="note">The other side of the same case record. Pick a responder to see only what reaches them.</p>' +
+    '<label class="field"><span>Signed in as</span><select data-bind="console">' +
+    Object.keys(RESPONDERS).map(function (k) {
+      var x = RESPONDERS[k];
+      var label = x.role === 'NGO' ? x.org + ' (NGO)' : x.role === 'VET' ? x.person + ' (govt. vet)' : x.org;
+      return '<option value="' + k + '"' + (k === id ? ' selected' : '') + '>' + label + '</option>';
+    }).join('') + '</select></label>';
+
+  var mine = S.cases.filter(function (c) { return assignee(c) === id || c.acceptedBy === id; });
+  if (!mine.length) {
+    h += '<p class="note">Nothing assigned to this responder right now. Cases arrive only when the pinned point falls in their area, or when a case escalates to them.</p>';
+    var have = [];
+    S.cases.forEach(function (c) { var a = assignee(c); if (have.indexOf(a) < 0) have.push(a); });
+    if (have.length) {
+      h += '<div class="presets"><div class="presets-label">Responders holding cases right now</div>' +
+        have.map(function (k) {
+          var n = S.cases.filter(function (c) { return assignee(c) === k; }).length;
+          return '<button class="preset" data-act="asResponder" data-id="' + k + '"><b>' + respLabel(k) + '</b><span>' + n + (n === 1 ? ' case' : ' cases') + ' waiting on them</span></button>';
+        }).join('') + '</div>';
+    }
+    return h;
+  }
+  mine.forEach(function (c) {
+    h += '<div class="console-card">' +
+      '<div class="card-top"><span class="case-id">' + c.id + '</span><span class="sev sev-' + c.severity + '">' + c.severity + '</span></div>' +
+      '<div class="card-title">' + cap(c.species) + ' - ' + c.landmark + '</div>' +
+      '<div class="card-meta">' + fmt(c.reported) + ' &middot; ' + zoneById(c.zone).name + ' &middot; ' + (1 + c.confirmations.length) + ' reports merged</div>';
+    if (!c.accepted) {
+      h += '<div class="chip ' + statusChip(c).cls + '">' + statusChip(c).text + '</div>' +
+        '<div class="row tight"><button class="primary sm" data-act="accept" data-case="' + c.id + '">Accept case</button>' +
+        '<button class="secondary sm" data-act="decline" data-case="' + c.id + '">Decline</button></div>';
+    } else {
+      var rd = (S.recDraft && S.recDraft[c.id]) || {};
+      h += '<div class="chip live">Accepted by ' + shortName(c.acceptedBy) + ' at ' + fmt(c.acceptedAt) + '</div>';
+      h += '<div class="rec-form">' +
+        '<label class="field"><span>Condition on arrival</span><select data-rec="condition" data-case="' + c.id + '">' +
+          conditionOptions(c, rd).map(function (o) {
+            var v = (c.record && c.record.condition === o) || rd.condition === o ? ' selected' : '';
+            return '<option' + v + '>' + o + '</option>';
+          }).join('') + '</select></label>' +
+        '<label class="field"><span>Treatment given</span><input data-rec="treatment" data-case="' + c.id + '" value="' + esc(rd.treatment != null ? rd.treatment : (c.record && c.record.treatment) || 'Wound cleaned and dressed, fluids given') + '"></label>' +
+        '<label class="field"><span>Outcome</span><select data-rec="outcome" data-case="' + c.id + '">' +
+          ['', 'Treated and released on the spot', 'Admitted for treatment', 'Moved to a foster home', 'Could not be saved'].map(function (o) {
+            var cur = (c.record && c.record.outcome) || rd.outcome || '';
+            return '<option value="' + o + '"' + (cur === o ? ' selected' : '') + '>' + (o || 'still under care') + '</option>';
+          }).join('') + '</select></label>' +
+        '<div class="row tight"><button class="primary sm" data-act="saveRecord" data-case="' + c.id + '">Save to case record</button>' +
+        (c.status === 'open' ? '<button class="secondary sm" data-act="closeCase" data-case="' + c.id + '">Close case</button>' : '') +
+        '</div></div>';
+    }
+    h += '</div>';
+  });
+  return h;
+}
+
+/* ---------- about ---------- */
+function aboutHTML() {
+  return '<h2 class="screen-title">What this prototype is showing</h2>' +
+    '<p class="note">Four things a reviewer can check by clicking, not by taking on trust.</p>' +
+    '<div class="about-item"><b>1. Assignment by jurisdiction</b><p>Photo, pinned point and a line of description make a case. The pin resolves to one ward, and that ward\'s NGO and government veterinary officer are the only ones notified. <button class="link" data-act="go" data-to="#/map">Probe the map</button></p></div>' +
+    '<div class="about-item"><b>2. Duplicate merging</b><p>Reports of the same animal on the same street become one case with several confirmations, matched on distance under 150 m, species and photo similarity. <button class="link" data-act="go" data-to="#/report">Try a duplicate report</button></p></div>' +
+    '<div class="about-item"><b>3. Escalation on silence</b><p>Every tier has an acceptance window: NGO 30 min, veterinary officer 45 min, district animal husbandry office 120 min. When a window runs out the case moves up on its own, so silence becomes visible instead of final. <button class="link" data-act="go" data-to="#/case/PS-1046">See a case that escalated twice</button></p></div>' +
+    '<div class="about-item"><b>4. A persistent case record</b><p>Condition on arrival, treatment given, outcome, and which responder acted, all written by the responder who acted and kept on the case. <button class="link" data-act="go" data-to="#/console">Open the responder console</button></p></div>' +
+    '<div class="about-item"><b>What this is not</b><p>A prototype. No backend, no sign-up, no database: everything runs in this browser from one folder, and the state resets with the Reset button. The marketplace for pet products and services is out of scope here. All NGOs, officers, cases and photos are invented for the demo.</p></div>';
+}
+
+/* ---------- actions ---------- */
+window.onAct = function (act, el, ev) {
+  var id = el.getAttribute('data-case');
+  if (act === 'pickPhoto') {
+    var d = draft();
+    d.photo = el.getAttribute('data-id');
+    d.species = PHOTOS[d.photo].species;
+    save(); render();
+  } else if (act === 'next') {
+    var dd = draft();
+    if (dd.step < 3) { dd.step++; save(); render(); }
+  } else if (act === 'back') {
+    var db = draft();
+    if (db.step > 1) { db.step--; save(); render(); }
+  } else if (act === 'sev') {
+    draft().severity = el.getAttribute('data-id'); save(); render();
+  } else if (act === 'preset') {
+    var key = el.getAttribute('data-key');
+    var p = null;
+    PRESETS.forEach(function (x) { if (x.key === key) p = x; });
+    S.draft = { step: 3, photo: p.photo, species: p.species, pin: p.pin.slice(), description: p.description, landmark: p.landmark, severity: p.severity };
+    save(); go('#/report');
+  } else if (act === 'asResponder') {
+    S.consoleId = el.getAttribute('data-id'); save(); render();
+  } else if (act === 'submit') {
+    submitReport();
+  } else if (act === 'accept') {
+    var c = caseById(id);
+    c.accepted = true; c.acceptedBy = S.consoleId; c.acceptedAt = S.simNow; c.overdue = false;
+    c.events.push({ at: S.simNow, kind: 'accept', text: 'Accepted by ' + shortName(S.consoleId) + '.' });
+    save(); render();
+  } else if (act === 'decline') {
+    var c2 = caseById(id);
+    var old = tierOf(c2.tier);
+    c2.events.push({ at: S.simNow, kind: 'decline', text: 'Declined by ' + shortName(S.consoleId) + ': no capacity right now. Escalated to the next tier.' });
+    if (c2.tier < 2) { c2.tier++; c2.tierSince = S.simNow; }
+    save(); render();
+  } else if (act === 'saveRecord') {
+    var c3 = caseById(id);
+    var rd = (S.recDraft && S.recDraft[id]) || {};
+    var who = c3.acceptedBy || assignee(c3);
+    c3.record = c3.record || { condition: '', treatment: '', outcome: null, actedBy: who, actedAt: S.simNow, closedAt: null };
+    c3.record.condition = rd.condition || c3.record.condition || 'Serious - stable for now';
+    c3.record.treatment = rd.treatment || c3.record.treatment || 'Wound cleaned and dressed, fluids given';
+    c3.record.outcome = rd.outcome || c3.record.outcome || null;
+    c3.record.actedBy = who;
+    c3.record.actedAt = S.simNow;
+    c3.events.push({ at: S.simNow, kind: 'record', text: 'Record updated by ' + shortName(who) + ': ' + c3.record.condition.split(' - ')[0].toLowerCase() + ', ' + c3.record.treatment.toLowerCase() + '.' });
+    save(); render();
+  } else if (act === 'closeCase') {
+    var c4 = caseById(id);
+    c4.status = 'closed';
+    c4.record = c4.record || { condition: 'Recorded on arrival', treatment: 'Recorded by responder', outcome: 'Closed', actedBy: c4.acceptedBy || assignee(c4), actedAt: S.simNow, closedAt: S.simNow };
+    c4.record.closedAt = S.simNow;
+    c4.events.push({ at: S.simNow, kind: 'close', text: 'Case closed by ' + shortName(c4.acceptedBy || assignee(c4)) + '.' });
+    save(); render();
+  }
+};
+
+/* ---------- map taps ---------- */
+window.onMapTap = function (svg, ev) {
+  var r = svg.getBoundingClientRect();
+  var x = (ev.clientX - r.left) / r.width * MAP.w;
+  var y = (ev.clientY - r.top) / r.height * MAP.h;
+  x = Math.round(x * 10) / 10; y = Math.round(y * 10) / 10;
+  if (S.route.name === 'report') {
+    var d = draft();
+    d.pin = [x, y];
+    save(); render();
+  } else if (S.route.name === 'map') {
+    S.mapProbe = [x, y];
+    save(); render();
+  }
+};
+
+/* ---------- form binding ---------- */
+document.addEventListener('input', function (ev) {
+  var el = ev.target;
+  if (el.hasAttribute && el.hasAttribute('data-bind')) {
+    var k = el.getAttribute('data-bind');
+    if (k === 'console') { S.consoleId = el.value; save(); render(); return; }
+    var d = draft();
+    d[k] = el.value;
+    save();
+  }
+  if (el.hasAttribute && el.hasAttribute('data-rec')) {
+    var cid = el.getAttribute('data-case');
+    S.recDraft = S.recDraft || {};
+    S.recDraft[cid] = S.recDraft[cid] || {};
+    S.recDraft[cid][el.getAttribute('data-rec')] = el.value;
+    save();
+  }
+});
+document.addEventListener('change', function (ev) {
+  var el = ev.target;
+  if (el.hasAttribute && el.hasAttribute('data-bind') && el.getAttribute('data-bind') === 'console') {
+    S.consoleId = el.value; save(); render();
+  }
+  if (el.hasAttribute && el.hasAttribute('data-rec')) {
+    var cid = el.getAttribute('data-case');
+    S.recDraft = S.recDraft || {};
+    S.recDraft[cid] = S.recDraft[cid] || {};
+    S.recDraft[cid][el.getAttribute('data-rec')] = el.value;
+    save();
+  }
+});
