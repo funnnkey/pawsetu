@@ -142,7 +142,7 @@ function resultHTML() {
     h += '<div class="result-head ok"><span class="big-mark">' + checkMark() + '</span><h2>Same animal - merged</h2>' +
       '<p class="note">No new case was created. Your report was added to <b>' + c.id + '</b> as a confirmation.</p></div>' +
       '<dl class="record">' +
-        '<dt>Matched case</dt><dd>' + c.id + ' &middot; ' + c.species + ' at ' + c.landmark + '</dd>' +
+        '<dt>Matched case</dt><dd>' + c.id + ' &middot; ' + cap(c.species) + ' at ' + c.landmark + '</dd>' +
         '<dt>Distance</dt><dd>' + r.metres + ' m (limit 150 m)</dd>' +
         '<dt>Photo match</dt><dd>' + Math.round(r.sim * 100) + '% (limit 80%)</dd>' +
         '<dt>Species</dt><dd>' + c.species.charAt(0).toUpperCase() + c.species.slice(1) + ' on both reports</dd>' +
