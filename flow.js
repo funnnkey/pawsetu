@@ -422,6 +422,7 @@ document.addEventListener('change', function (ev) {
   if (el.hasAttribute && el.hasAttribute('data-bind') && el.getAttribute('data-bind') === 'species') {
     draft().species = el.value;
     save();
+    render();
   }
   if (el.hasAttribute && el.hasAttribute('data-bind') && el.getAttribute('data-bind') === 'console') {
     S.consoleId = el.value; save(); render();
