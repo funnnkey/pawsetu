@@ -20,8 +20,7 @@ The four things that make this different from a complaint box:
 1. **Assignment by jurisdiction.** A photo, a pinned point and a description make a case. The point is
    resolved against ward boundaries, and only that ward's NGO and government veterinary officer are
    notified. `Map` tab: tap anywhere to see which ward owns the point and who would be told.
-2. **Duplicate merging.** Several reports of the same animal on the same street become one case with
-   several confirmations, matched on distance (under 150 m), species and photo similarity (80%+). On the
+2. **Duplicate merging.** Demo reports of the same animal merge into one case with several confirmations, matched on distance (under 150 m), species and simulated photo similarity (80%+). On the
    report screen, "Duplicate report" loads a second report of the puppies in PS-1044: it merges. "Nearby,
    different animal" puts a dog 108 m from a kitten case: it stays a separate case.
 3. **Escalation on silence.** Every tier has an acceptance window: NGO 30 minutes, veterinary officer 45,
@@ -45,8 +44,8 @@ The four things that make this different from a complaint box:
 ## How the rules are implemented
 
 - Ward lookup: point-in-polygon against the ward outlines in `data.js`.
-- Duplicate test: nearest open case within 150 m, same species, photo hash similarity at or above 0.8.
-  All three must agree, so "same street" alone never merges two different animals.
+- Duplicate test: demo reports use the simulated photo hashes, same species, and a case within 150 m. Real uploaded photos are checked for nearby same-species candidates, but the prototype does not invent a similarity score or merge them without a genuine comparison.
+Phone camera capture or a desktop image file is available in the report flow; the browser resizes the image and stores it locally. Real images are checked for nearby, same-species candidates, but no similarity score or automatic merge is shown unless a genuine comparison exists. The three one-tap demo reports remain available for screenings.
 - Escalation: each case holds a tier and the time it entered that tier. Moving the demo clock past
   `tierSince + window` promotes the case one tier and appends a timeline event. A decline from a responder
   escalates immediately rather than waiting out the window.

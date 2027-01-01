@@ -1,7 +1,7 @@
 /* PawSetu prototype - report flow, routing result, responder console, map, about. */
 
 function newDraft() {
-  S.draft = { step: 1, photo: null, species: null, pin: null, description: '', landmark: '', severity: 'serious' };
+  S.draft = { step: 1, photo: null, species: null, pin: null, description: '', landmark: '', severity: 'serious', photoError: null };
   S.recDraft = S.recDraft || {};
 }
 
@@ -19,7 +19,16 @@ function reportHTML() {
 
   if (d.step === 1) {
     h += '<h2 class="screen-title">1. Photograph the animal</h2>' +
-      '<p class="note">In the app this is the camera. Here, pick one of the simulated photos.</p>' +
+      '<p class="note">Take a photo with your phone camera, or choose an image file on desktop. Photos stay in this browser. Select the species so nearby cases can be checked.</p>' +
+      '<label class="field capture-field"><span>Take or choose a photo</span><input id="reportPhoto" type="file" accept="image/*" capture="environment" aria-label="Take a photo with the rear camera or choose an image"></label>';
+    if (d.photo && typeof d.photo === 'object' && d.photo.dataUrl) {
+      h += '<div class="capture-preview">' + photoTile(d.photo, 'capture-thumb') + '<span>Photo ready</span><button class="link" data-act="clearPhoto">Remove</button></div>';
+    }
+    if (d.photoError) h += '<p class="note bad-note">' + esc(d.photoError) + '</p>';
+    h += '<label class="field"><span>Species</span><select data-bind="species" aria-label="Animal species"><option value="">Choose species</option>' +
+      ['dog', 'cat', 'cow', 'bird'].map(function (s) { return '<option value="' + s + '"' + (d.species === s ? ' selected' : '') + '>' + cap(s) + '</option>'; }).join('') +
+      '</select></label>' +
+      '<p class="note">Or use a one-tap demo report below, no photo or typing needed.</p>' +
       '<div class="photo-grid">';
     Object.keys(PHOTOS).forEach(function (id) {
       var p = PHOTOS[id];
@@ -27,7 +36,7 @@ function reportHTML() {
         '<span class="pick-photo">' + photoTile(id) + '</span><span class="pick-label">' + p.species + '</span></button>';
     });
     h += '</div>';
-    h += '<div class="row"><button class="primary" data-act="next" ' + (d.photo ? '' : 'disabled') + '>Next: pin the location</button></div>';
+    h += '<div class="row"><button class="primary" data-act="next" ' + (d.photo && d.species ? '' : 'disabled') + '>Next: pin the location</button></div>';
     h += presetBar();
     return h;
   }
@@ -91,15 +100,21 @@ function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').repla
 /* ---------- submit + duplicate check ---------- */
 function submitReport() {
   var d = draft();
-  if (!d.pin || !d.photo) return;
+  if (!d.pin || !d.photo || !d.species) return;
   var zone = zoneFor(d.pin);
-  var photo = PHOTOS[d.photo];
+  var realPhoto = typeof d.photo === 'object' && !!d.photo.dataUrl;
+  var photo = realPhoto ? { species: d.species, hash: null } : PHOTOS[d.photo];
   var landmark = d.landmark || zone.name + ' (pinned point)';
 
   var checked = [], match = null;
   openCases().forEach(function (c) {
     var m = metres(d.pin, c.pin);
     if (m > 150) return;
+    var caseHasRealPhoto = c.photo && typeof c.photo === 'object' && !!c.photo.dataUrl;
+    if (realPhoto || caseHasRealPhoto) {
+      checked.push({ id: c.id, metres: m, species: c.species, candidate: c.species === photo.species, photoUnavailable: true });
+      return;
+    }
     var sim = photoSim(photo.hash, PHOTOS[c.photo].hash);
     checked.push({ id: c.id, metres: m, sim: Math.round(sim * 100), species: c.species, same: c.species === photo.species && sim >= 0.8 });
     if (c.species === photo.species && sim >= 0.8) {
@@ -111,11 +126,12 @@ function submitReport() {
     var c = match.c;
     c.confirmations.push({ at: S.simNow, by: 'You (demo reporter)', note: d.description || 'Same animal reported again.' });
     c.events.push({ at: S.simNow, kind: 'merge', text: 'Duplicate report merged: ' + metres(d.pin, c.pin) + ' m away, photo match ' + Math.round(match.sim * 100) + '%, same species. Now ' + (1 + c.confirmations.length) + ' reports on one case.' });
-    S.result = { type: 'merged', caseId: c.id, metres: match.metres, sim: match.sim, checked: checked };
+    S.result = { type: 'merged', caseId: c.id, metres: match.metres, sim: match.sim, checked: checked, realPhoto: false };
   } else {
     var id = 'PS-' + S.seq++;
+    var candidateDuplicates = checked.filter(function (k) { return k.candidate && k.photoUnavailable; }).map(function (k) { return { id: k.id, metres: k.metres }; });
     var ncase = {
-      id: id, zone: zone.id, species: photo.species, photo: d.photo, pin: d.pin.slice(),
+      id: id, zone: zone.id, species: photo.species, photo: d.photo, pin: d.pin.slice(), candidateDuplicates: candidateDuplicates,
       severity: d.severity, landmark: landmark, description: d.description || '(no description given)',
       reported: S.simNow, tier: 0, tierSince: S.simNow, accepted: false, acceptedBy: null, acceptedAt: null,
       status: 'open', confirmations: [],
@@ -126,7 +142,7 @@ function submitReport() {
       record: null
     };
     S.cases.unshift(ncase);
-    S.result = { type: 'created', caseId: id, zone: zone.id, checked: checked };
+    S.result = { type: 'created', caseId: id, zone: zone.id, checked: checked, realPhoto: realPhoto };
   }
   S.draft = null;
   save();
@@ -162,9 +178,16 @@ function resultHTML() {
   if (r.checked && r.checked.length) {
     h += '<div class="block"><h3>Duplicate check</h3>';
     r.checked.forEach(function (k) {
-      h += '<div class="checked-row"><span>' + k.id + '</span><span>' + k.metres + ' m away</span><span>' + k.species + ', photo ' + k.sim + '%</span><span class="' + (k.same ? 'ok-tag' : 'no-tag') + '">' + (k.same ? 'merged' : 'kept separate') + '</span></div>';
+      if (r.realPhoto || k.photoUnavailable) {
+        h += '<div class="checked-row"><span>' + k.id + '</span><span>' + k.metres + ' m away</span><span>' + k.species + (k.candidate ? ', same species' : ', different species') + '</span><span class="' + (k.candidate ? 'no-tag' : 'ok-tag') + '">' + (k.candidate ? 'possible match' : 'not a match') + '</span></div>';
+      } else {
+        h += '<div class="checked-row"><span>' + k.id + '</span><span>' + k.metres + ' m away</span><span>' + k.species + ', photo ' + k.sim + '%</span><span class="' + (k.same ? 'ok-tag' : 'no-tag') + '">' + (k.same ? 'merged' : 'kept separate') + '</span></div>';
+      }
     });
-    h += '<p class="note">Same street is not enough. Location, species and photo all have to agree before two reports become one case.</p></div>';
+    h += (r.realPhoto || r.checked.some(function (k) { return k.photoUnavailable; }))
+      ? '<p class="note">Same-species cases within 150 m are possible matches. A real photo cannot be compared in this prototype without a backend, so it did not invent a score or merge automatically.</p>'
+      : '<p class="note">Same street is not enough. Location, species and photo all have to agree before two reports become one case.</p>';
+    h += '</div>';
   } else {
     h += '<div class="block"><h3>Duplicate check</h3><p class="note">No open case within 150 m of this pin, so nothing to merge with.</p></div>';
   }
@@ -260,7 +283,7 @@ function aboutHTML() {
   return '<h2 class="screen-title">What this prototype is showing</h2>' +
     '<p class="note">Four things a reviewer can check by clicking, not by taking on trust.</p>' +
     '<div class="about-item"><b>1. Assignment by jurisdiction</b><p>Photo, pinned point and a line of description make a case. The pin resolves to one ward, and that ward\'s NGO and government veterinary officer are the only ones notified. <button class="link" data-act="go" data-to="#/map">Probe the map</button></p></div>' +
-    '<div class="about-item"><b>2. Duplicate merging</b><p>Reports of the same animal on the same street become one case with several confirmations, matched on distance under 150 m, species and photo similarity. <button class="link" data-act="go" data-to="#/report">Try a duplicate report</button></p></div>' +
+    '<div class="about-item"><b>2. Duplicate merging</b><p>Demo reports merge on distance under 150 m, matching species and simulated photo similarity. Real photos are checked for nearby same-species candidates; without a backend, their photo similarity cannot be measured and they are not merged automatically. <button class="link" data-act="go" data-to="#/report">Try a duplicate report</button></p></div>' +
     '<div class="about-item"><b>3. Escalation on silence</b><p>Every tier has an acceptance window: NGO 30 min, veterinary officer 45 min, district animal husbandry office 120 min. When a window runs out the case moves up on its own, so silence becomes visible instead of final. <button class="link" data-act="go" data-to="#/case/PS-1046">See a case that escalated twice</button></p></div>' +
     '<div class="about-item"><b>4. A persistent case record</b><p>Condition on arrival, treatment given, outcome, and which responder acted, all written by the responder who acted and kept on the case. <button class="link" data-act="go" data-to="#/console">Open the responder console</button></p></div>' +
     '<div class="about-item"><b>What this is not</b><p>A prototype. No backend, no sign-up, no database: everything runs in this browser from one folder, and the state resets with the Reset button. The marketplace for pet products and services is out of scope here. All NGOs, officers, cases and photos are invented for the demo.</p></div>';
@@ -273,6 +296,12 @@ window.onAct = function (act, el, ev) {
     var d = draft();
     d.photo = el.getAttribute('data-id');
     d.species = PHOTOS[d.photo].species;
+    d.photoError = null;
+    save(); render();
+  } else if (act === 'clearPhoto') {
+    var cleared = draft();
+    cleared.photo = null;
+    cleared.photoError = null;
     save(); render();
   } else if (act === 'next') {
     var dd = draft();
@@ -361,6 +390,39 @@ document.addEventListener('input', function (ev) {
 });
 document.addEventListener('change', function (ev) {
   var el = ev.target;
+  if (el.id === 'reportPhoto') {
+    var file = el.files && el.files[0];
+    if (!file) return;
+    if (!file.type || file.type.indexOf('image/') !== 0) {
+      draft().photoError = 'Choose an image file to continue.';
+      render();
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var image = new Image();
+      image.onload = function () {
+        var scale = Math.min(1, 1024 / Math.max(image.width, image.height));
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+        var d = draft();
+        d.photo = { dataUrl: canvas.toDataURL('image/jpeg', 0.76), kind: 'real' };
+        d.photoError = null;
+        save(); render();
+      };
+      image.onerror = function () { draft().photoError = 'Could not read that image. Try another file.'; render(); };
+      image.src = reader.result;
+    };
+    reader.onerror = function () { draft().photoError = 'Could not read that image. Try another file.'; render(); };
+    reader.readAsDataURL(file);
+    return;
+  }
+  if (el.hasAttribute && el.hasAttribute('data-bind') && el.getAttribute('data-bind') === 'species') {
+    draft().species = el.value;
+    save();
+  }
   if (el.hasAttribute && el.hasAttribute('data-bind') && el.getAttribute('data-bind') === 'console') {
     S.consoleId = el.value; save(); render();
   }

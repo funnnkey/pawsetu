@@ -205,6 +205,9 @@ function animalIcon(species, colour) {
 }
 
 function photoTile(photoId, cls) {
+  if (photoId && typeof photoId === 'object' && photoId.dataUrl) {
+    return '<div class="photo ' + (cls || '') + ' real-photo"><img class="photo-image" src="' + photoId.dataUrl + '" alt="Photo of the reported animal"></div>';
+  }
   var p = PHOTOS[photoId];
   return '<div class="photo ' + (cls || '') + '" style="--tone:' + p.tone + '">' +
     animalIcon(p.species) + '</div>';
@@ -368,7 +371,14 @@ function caseHTML(id) {
   /* 2. duplicates */
   h += '<section class="block"><h3>2. Duplicate reports, merged</h3>';
   if (!c.confirmations.length) {
-    h += '<p class="note">No other report has matched this one yet. Matching runs on distance (150 m), species and photo similarity.</p>';
+    if (c.candidateDuplicates && c.candidateDuplicates.length) {
+      h += '<p class="note">Possible same-species matches within 150 m. A real photo cannot be compared in this prototype:</p>';
+      c.candidateDuplicates.forEach(function (k) { h += '<div class="checked-row"><span>' + k.id + '</span><span>' + k.metres + ' m away</span><span>photo not compared</span><span class="no-tag">review candidate</span></div>'; });
+    } else if (typeof c.photo === 'object' && c.photo.dataUrl) {
+      h += '<p class="note">No same-species case within 150 m. A real photo similarity check is unavailable without a backend.</p>';
+    } else {
+      h += '<p class="note">No other report has matched this one yet. Matching runs on distance (150 m), species and simulated photo similarity.</p>';
+    }
   } else {
     h += '<div class="conf-count"><b>' + (1 + c.confirmations.length) + ' reports</b><span>of the same animal, merged into one case</span></div>';
     c.confirmations.forEach(function (k) {

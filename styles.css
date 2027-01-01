@@ -169,7 +169,11 @@ body {
   overflow: hidden;
 }
 .photo .animal { width: 62%; height: 62%; opacity: .95; }
+.photo-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .photo.big { aspect-ratio: 4 / 3; }
+.capture-field { margin-top: 8px; }
+.capture-preview { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; font-size: 12px; color: var(--ink-soft); }
+.capture-thumb { flex: 0 0 70px; width: 70px; aspect-ratio: 1 / 1; }
 
 .sev { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; padding: 2px 6px; border-radius: 6px; font-weight: 700; }
 .sev-critical { background: #fde8ec; color: #b3123a; }
