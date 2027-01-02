@@ -4,20 +4,28 @@
 
 var MAP = { w: 400, h: 424, metresPerUnit: 60 };
 
+/* Where a real GPS fix lands on this diagram.
+   The ward map is a diagram, not a survey, so there is no true projection. Each ward below is
+   anchored to the real area it names (`geo`: the approximate centre of that area, from
+   OpenStreetMap), and a fix is drawn at that ward's centre plus its offset from the anchor at
+   1 map unit = 60 m. Good enough to show which ward a reporter is standing in; nowhere near
+   good enough to be a boundary. */
+var GEO = { mPerDegLat: 111320, mPerDegLon: 97630 };
+
 /* Jurisdiction zones. The point of the demo: a pinned point resolves to exactly one zone,
    and that zone owns one NGO and one government veterinary officer. */
 var ZONES = [
-  { id: 'z5', name: 'Loni & Behta Hajipur', label: [80, 120],
+  { id: 'z5', name: 'Loni & Behta Hajipur', label: [80, 120], geo: [28.7317, 77.2901],
     poly: [[10,22],[152,10],[164,108],[42,138],[6,88]], ngo: 'ngo-z5', vet: 'vet-z5' },
-  { id: 'z6', name: 'Muradnagar & Modinagar', label: [300, 80],
+  { id: 'z6', name: 'Muradnagar & Modinagar', label: [300, 80], geo: [28.7734, 77.5034],
     poly: [[206,16],[392,10],[396,86],[336,92],[208,104]], ngo: 'ngo-z6', vet: 'vet-z6' },
-  { id: 'z1', name: 'Sahibabad & Rajendra Nagar', label: [92, 250],
+  { id: 'z1', name: 'Sahibabad & Rajendra Nagar', label: [92, 250], geo: [28.6677, 77.3682],
     poly: [[12,150],[168,118],[186,238],[34,268],[8,214]], ngo: 'ngo-z1', vet: 'vet-z1' },
-  { id: 'z3', name: 'Vaishali & Vasundhara', label: [286, 238],
+  { id: 'z3', name: 'Vaishali & Vasundhara', label: [286, 238], geo: [28.6497, 77.3396],
     poly: [[214,118],[336,96],[352,246],[220,258]], ngo: 'ngo-z3', vet: 'vet-z3' },
-  { id: 'z2', name: 'Raj Nagar & Kavi Nagar', label: [110, 372],
+  { id: 'z2', name: 'Raj Nagar & Kavi Nagar', label: [110, 372], geo: [28.6819, 77.4461],
     poly: [[36,278],[186,248],[204,378],[44,398],[14,332]], ngo: 'ngo-z2', vet: 'vet-z2' },
-  { id: 'z4', name: 'Indirapuram & Nyay Khand', label: [290, 378],
+  { id: 'z4', name: 'Indirapuram & Nyay Khand', label: [290, 378], geo: [28.6380, 77.3644],
     poly: [[222,268],[358,258],[382,404],[206,392]], ngo: 'ngo-z4', vet: 'vet-z4' }
 ];
 

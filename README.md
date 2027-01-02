@@ -36,6 +36,7 @@ The four things that make this different from a complaint box:
 | What you want to see | Do this |
 | --- | --- |
 | A new case routed to one ward | Report a stray -> pick a photo -> tap the map -> submit |
+| Your own position pinned on the map | Report a stray -> photo -> **Use my current location** |
 | Two reports becoming one case | Report -> "Duplicate report" -> submit |
 | A case escalating | Cases -> PS-1042 -> +30 min on the demo clock |
 | The full record | Cases -> PS-1041 (closed, treated, who acted) |
@@ -49,6 +50,14 @@ Phone camera capture or a desktop image file is available in the report flow; th
 - Escalation: each case holds a tier and the time it entered that tier. Moving the demo clock past
   `tierSince + window` promotes the case one tier and appends a timeline event. A decline from a responder
   escalates immediately rather than waiting out the window.
+- Current location: **Use my current location** on the report map asks the browser for one GPS fix, drops
+  the pin on it and centres the map there. The GPS is released after that one fix. The pin can then be
+  tapped or dragged, and the coordinates under the map follow it. A fix too rough to trust (over 100 m) is
+  reported in plain words instead of being used, and a position far outside the wards this map covers is
+  drawn at the nearest ward and labelled as such. The ward map is a diagram with no real projection: each
+  ward is anchored to the approximate centre of the real area it names (`geo` in `data.js`, from
+  OpenStreetMap) and the fix is drawn at that anchor plus its offset at 60 m per map unit. That is enough
+  to show which ward a reporter is standing in, and it is not a boundary.
 - Persistence: state lives in `localStorage`, so a click-through survives a reload. `Reset` restores the
   seeded cases.
 

@@ -214,45 +214,118 @@ function photoTile(photoId, cls) {
 }
 
 /* ---------- map ---------- */
+function zoneCentre(z) {
+  var x = 0, y = 0;
+  z.poly.forEach(function (p) { x += p[0]; y += p[1]; });
+  return [x / z.poly.length, y / z.poly.length];
+}
+
+function haversine(lat1, lon1, lat2, lon2) {
+  var R = 6371000, toR = Math.PI / 180;
+  var dLat = (lat2 - lat1) * toR, dLon = (lon2 - lon1) * toR;
+  var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * toR) * Math.cos(lat2 * toR) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/* A real GPS fix, drawn on the ward diagram. The diagram has no true projection: it is
+   anchored ward by ward to the real area each ward names (see GEO in data.js), and the fix
+   is drawn at that ward's centre plus its offset from the anchor at MAP.metresPerUnit.
+   Enough to show which ward the reporter is standing in; not a boundary survey. */
+function projectFix(lat, lon) {
+  var best = null, bestD = Infinity;
+  ZONES.forEach(function (z) {
+    var d = haversine(lat, lon, z.geo[0], z.geo[1]);
+    if (d < bestD) { bestD = d; best = z; }
+  });
+  var c = zoneCentre(best);
+  var dxm = (lon - best.geo[1]) * GEO.mPerDegLon * Math.cos(lat * Math.PI / 180);
+  var dym = (lat - best.geo[0]) * GEO.mPerDegLat;
+  var pt = [c[0] + dxm / MAP.metresPerUnit, c[1] - dym / MAP.metresPerUnit];
+  var f = 1;
+  for (var i = 0; i < 6 && !inPoly([c[0] + (pt[0] - c[0]) * f, c[1] + (pt[1] - c[1]) * f], best.poly); i++) f *= 0.5;
+  pt = [c[0] + (pt[0] - c[0]) * f, c[1] + (pt[1] - c[1]) * f];
+  if (!inPoly(pt, best.poly)) pt = c.slice();
+  return { point: [Math.round(pt[0] * 10) / 10, Math.round(pt[1] * 10) / 10], zone: best, metresFromAnchor: Math.round(bestD) };
+}
+
+/* The reverse, for a pin placed or dragged by hand: the coordinates shown under it. */
+function unproject(pin) {
+  var z = zoneFor(pin);
+  if (!z) return null;
+  var c = zoneCentre(z);
+  var lat = z.geo[0] + (c[1] - pin[1]) * MAP.metresPerUnit / GEO.mPerDegLat;
+  var lon = z.geo[1] + (pin[0] - c[0]) * MAP.metresPerUnit / (GEO.mPerDegLon * Math.cos(lat * Math.PI / 180));
+  return { lat: lat, lon: lon, zone: z };
+}
+
+function fmtLatLon(ll) {
+  if (!ll) return '';
+  return Math.abs(ll.lat).toFixed(4) + '\u00b0 ' + (ll.lat >= 0 ? 'N' : 'S') + ', ' +
+    Math.abs(ll.lon).toFixed(4) + '\u00b0 ' + (ll.lon >= 0 ? 'E' : 'W');
+}
+
 function mapSVG(opts) {
   opts = opts || {};
   var pin = opts.pin, activeZone = opts.zone, showCases = opts.cases !== false, interactive = !!opts.interactive;
+  var gps = opts.gps || null;
+  var centre = opts.centre || pin || gps;
   var vb = '0 0 ' + MAP.w + ' ' + MAP.h;
-  if (opts.focus && pin) {
-    var fx = Math.max(0, Math.min(MAP.w - 230, pin[0] - 115));
-    var fy = Math.max(0, Math.min(MAP.h - 230, pin[1] - 115));
-    vb = fx + ' ' + fy + ' 230 230';
+  var k = 1, view = { x: 0, y: 0, w: MAP.w, h: MAP.h };
+  if (opts.focus && centre) {
+    var w = Math.min(MAP.w, opts.span || 230), h = Math.min(MAP.h, opts.span || 230);
+    var fx = Math.max(0, Math.min(MAP.w - w, centre[0] - w / 2));
+    var fy = Math.max(0, Math.min(MAP.h - h, centre[1] - h / 2));
+    vb = fx + ' ' + fy + ' ' + w + ' ' + h;
+    view = { x: fx, y: fy, w: w, h: h };
+    k = w / MAP.w;
   }
-  var out = '<svg class="map" viewBox="' + vb + '" ' + (interactive ? 'data-map="1" role="button" tabindex="0" aria-label="Area map. Tap to pin a location."' : '') + '>';
+  function inView(x, y, pad) {
+    pad = pad || 0;
+    return x > view.x + pad && x < view.x + view.w - pad && y > view.y + pad && y < view.y + view.h - pad;
+  }
+  var out = '<svg class="map" viewBox="' + vb + '" ' + (interactive ? 'data-map="1" role="button" tabindex="0" aria-label="Area map. Tap or drag to place the report pin."' : '') + '>';
   out += '<rect x="0" y="0" width="' + MAP.w + '" height="' + MAP.h + '" fill="#eef2f6"/>';
   /* Hindon river band */
   out += '<path d="M196 0 C206 90 188 170 200 250 C212 330 194 420 206 560 L226 560 C214 420 232 330 220 250 C208 170 226 90 216 0 Z" fill="#cfe4f2"/>';
   /* roads */
-  out += '<path d="M0 300 L400 236" stroke="#dfe5ec" stroke-width="9" fill="none"/>';
-  out += '<path d="M0 300 L400 236" stroke="#ffffff" stroke-width="3" fill="none" stroke-dasharray="10 8"/>';
-  out += '<path d="M150 560 L196 0" stroke="#dfe5ec" stroke-width="6" fill="none"/>';
-  out += '<path d="M30 120 L372 88" stroke="#c9d6ea" stroke-width="4" fill="none" stroke-dasharray="7 7"/>';
+  out += '<path d="M0 300 L400 236" stroke="#dfe5ec" stroke-width="' + 9 * k + '" fill="none"/>';
+  out += '<path d="M0 300 L400 236" stroke="#ffffff" stroke-width="' + 3 * k + '" fill="none" stroke-dasharray="' + 10 * k + ' ' + 8 * k + '"/>';
+  out += '<path d="M150 560 L196 0" stroke="#dfe5ec" stroke-width="' + 6 * k + '" fill="none"/>';
+  out += '<path d="M30 120 L372 88" stroke="#c9d6ea" stroke-width="' + 4 * k + '" fill="none" stroke-dasharray="' + 7 * k + ' ' + 7 * k + '"/>';
   /* zones */
   ZONES.forEach(function (z) {
     var on = activeZone === z.id;
     var pts = z.poly.map(function (p) { return p.join(','); }).join(' ');
-    out += '<polygon points="' + pts + '" fill="' + (on ? '#0f766e' : '#ffffff') + '" fill-opacity="' + (on ? '0.20' : '0.92') + '" stroke="' + (on ? '#0f766e' : '#c8d2dd') + '" stroke-width="' + (on ? '2.5' : '1.4') + '"/>';
-    out += '<text x="' + z.label[0] + '" y="' + z.label[1] + '" class="zone-label' + (on ? ' on' : '') + '">' + z.name.split(' & ')[0] + '</text>';
+    out += '<polygon points="' + pts + '" fill="' + (on ? '#0f766e' : '#ffffff') + '" fill-opacity="' + (on ? '0.20' : '0.92') + '" stroke="' + (on ? '#0f766e' : '#c8d2dd') + '" stroke-width="' + (on ? 2.5 : 1.4) * k + '"/>';
+    if (inView(z.label[0], z.label[1], 12)) {
+      out += '<text x="' + z.label[0] + '" y="' + z.label[1] + '" class="zone-label' + (on ? ' on' : '') + '" style="font-size:' + (9 * k).toFixed(2) + 'px">' + z.name.split(' & ')[0] + '</text>';
+    }
   });
-  out += '<text x="232" y="386" class="map-note" transform="rotate(90 232 386)">Hindon</text>';
-  out += '<text x="14" y="292" class="map-note">GT Road</text>';
+  out += '<text x="232" y="386" class="map-note" style="font-size:' + (8 * k).toFixed(2) + 'px" transform="rotate(90 232 386)">Hindon</text>';
+  out += '<text x="14" y="292" class="map-note" style="font-size:' + (8 * k).toFixed(2) + 'px">GT Road</text>';
   /* case pins */
   if (showCases) {
     S.cases.forEach(function (c) {
       if (c.status === 'closed') return;
       if (opts.except && opts.except === c.id) return;
-      out += '<g class="pin-mini"><circle cx="' + c.pin[0] + '" cy="' + c.pin[1] + '" r="6" fill="#ffffff" stroke="#0f766e" stroke-width="2"/>' +
-        '<circle cx="' + c.pin[0] + '" cy="' + c.pin[1] + '" r="2.4" fill="#0f766e"/></g>';
+      if (!inView(c.pin[0], c.pin[1], 4)) return;
+      out += '<g class="pin-mini"><circle cx="' + c.pin[0] + '" cy="' + c.pin[1] + '" r="' + 6 * k + '" fill="#ffffff" stroke="#0f766e" stroke-width="' + 2 * k + '"/>' +
+        '<circle cx="' + c.pin[0] + '" cy="' + c.pin[1] + '" r="' + 2.4 * k + '" fill="#0f766e"/></g>';
     });
   }
+  /* the reporter's own position: a solid round badge, the way the Trail app draws it */
+  var atMe = !!(pin && gps && Math.hypot(pin[0] - gps[0], pin[1] - gps[1]) < 1.5);
+  if (gps) {
+    out += '<g class="me" transform="translate(' + gps[0] + ' ' + gps[1] + ')">' +
+      '<circle r="' + 12 * k + '" fill="#0f766e" stroke="#ffffff" stroke-width="' + 3 * k + '"/>' +
+      '<circle cx="0" cy="' + (-3.2 * k) + '" r="' + 2.7 * k + '" fill="#ffffff"/>' +
+      '<rect x="' + (-4.4 * k) + '" y="' + (0.2 * k) + '" width="' + 8.8 * k + '" height="' + 6 * k + '" rx="' + 3 * k + '" fill="#ffffff"/></g>';
+  }
   if (pin) {
-    out += '<g class="pin"><circle cx="' + pin[0] + '" cy="' + pin[1] + '" r="13" fill="#e11d48" fill-opacity="0.16"/>' +
-      '<circle cx="' + pin[0] + '" cy="' + pin[1] + '" r="6.5" fill="#e11d48" stroke="#ffffff" stroke-width="2.5"/></g>';
+    out += '<g class="pin' + (atMe ? ' at-me' : '') + '" data-pin="1" transform="translate(' + pin[0] + ' ' + pin[1] + ')">' +
+      '<circle r="' + 13 * k + '" fill="#e11d48" fill-opacity="0.16"/>' +
+      '<circle r="' + 6.5 * k + '" fill="#e11d48" stroke="#ffffff" stroke-width="' + 2.5 * k + '"/></g>';
   }
   out += '</svg>';
   return out;

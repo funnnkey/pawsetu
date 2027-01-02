@@ -1,7 +1,12 @@
 /* PawSetu prototype - report flow, routing result, responder console, map, about. */
 
+/* Transient state of the location control. Not saved: a reload should not claim a fix is in
+   progress, and the fix itself lives on the draft. */
+var GEOUI = { status: 'idle', level: '', msg: null };
+
 function newDraft() {
-  S.draft = { step: 1, photo: null, species: null, pin: null, description: '', landmark: '', severity: 'serious', photoError: null };
+  S.draft = { step: 1, photo: null, species: null, pin: null, description: '', landmark: '', severity: 'serious', photoError: null,
+    fix: null, fixPoint: null, pinSource: null, view: null };
   S.recDraft = S.recDraft || {};
 }
 
@@ -43,18 +48,25 @@ function reportHTML() {
 
   if (d.step === 2) {
     var zone = d.pin ? zoneFor(d.pin) : null;
+    var gpsPt = d.fixPoint || null;
     h += '<h2 class="screen-title">2. Pin the exact spot</h2>' +
-      '<p class="note">Tap the map. The point resolves to one ward, and that ward owns the responders.</p>' +
-      '<div class="map-wrap">' + mapSVG({ pin: d.pin, zone: zone ? zone.id : null, cases: true, interactive: true }) + '</div>';
+      '<p class="note">Use your current location, or tap the map. The point resolves to one ward, and that ward owns the responders.</p>' +
+      locationBar() +
+      '<div class="map-wrap">' +
+        mapSVG({ pin: d.pin, zone: zone ? zone.id : null, gps: gpsPt, centre: d.view || d.pin || gpsPt, focus: !!d.view, span: 240, cases: true, interactive: true }) +
+        gpsChip() +
+      '</div>' +
+      pinReadout();
     if (zone) {
       h += '<div class="zone-read">' +
-        '<div class="zone-name">Point is in <b>' + zone.name + '</b></div>' +
+        '<div class="zone-name">Point is in <b id="pinWard">' + zone.name + '</b></div>' +
         '<div class="assign-row"><span class="tag">NGO</span><div><b>' + RESPONDERS[zone.ngo].org + '</b><small>will be notified</small></div></div>' +
         '<div class="assign-row"><span class="tag gov">Govt. vet</span><div><b>' + RESPONDERS[zone.vet].person + '</b><small>' + RESPONDERS[zone.vet].org + '</small></div></div>' +
         '</div>';
     } else {
       h += '<p class="note">No point picked yet.</p>';
     }
+    h += '<div class="map-legend"><span><i class="lg-me"></i> your location</span><span><i class="lg-pin"></i> the spot you report</span><span><i class="lg-case"></i> open case</span></div>';
     h += '<div class="row"><button class="secondary" data-act="back">Back</button>' +
       '<button class="primary" data-act="next" ' + (d.pin ? '' : 'disabled') + '>Next: describe it</button></div>';
     h += presetBar();
@@ -289,6 +301,96 @@ function aboutHTML() {
     '<div class="about-item"><b>What this is not</b><p>A prototype. No backend, no sign-up, no database: everything runs in this browser from one folder, and the state resets with the Reset button. The marketplace for pet products and services is out of scope here. All NGOs, officers, cases and photos are invented for the demo.</p></div>';
 }
 
+/* ---------- current location ---------- */
+function locationBar() {
+  var busy = GEOUI.status === 'locating';
+  return '<button class="loc-btn' + (busy ? ' busy' : '') + '" data-act="useLocation"' + (busy ? ' disabled' : '') + '>' +
+    '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/>' +
+    '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".45"/>' +
+    '<path d="M12 1.6v3.4M12 19v3.4M1.6 12h3.4M19 12h3.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>' +
+    '<span>' + (busy ? 'Getting your location\u2026' : 'Use my current location') + '</span></button>' +
+    (GEOUI.msg ? '<p class="note loc-msg ' + (GEOUI.level || '') + '">' + esc(GEOUI.msg) + '</p>' : '');
+}
+
+function gpsChip() {
+  var d = draft();
+  if (GEOUI.status === 'locating') return '<div class="gps-chip busy"><i class="dot"></i>Locating\u2026</div>';
+  if (GEOUI.status === 'error') return '<div class="gps-chip bad"><i class="dot"></i>No location</div>';
+  if (d.fix) {
+    var rough = d.fix.acc > 20;
+    return '<div class="gps-chip' + (rough ? ' warn' : '') + '"><i class="dot"></i>GPS ' + d.fix.acc + ' m' + (rough ? ' \u00b7 approx' : '') + '</div>';
+  }
+  return '';
+}
+
+function pinReadout() {
+  var d = draft();
+  if (!d.pin) return '';
+  var src = d.pinSource;
+  var lead = src === 'gps' ? 'Pin at your GPS position'
+    : src === 'far' ? 'Pin at the nearest ward on this map'
+      : d.fix ? 'Pin moved by hand' : 'Pin placed by hand';
+  var bits = [];
+  if (src === 'far') bits.push('approximate - your position is outside the wards this map covers');
+  else if (src !== 'gps') bits.push('approximate, from the ward map');
+  else if (d.fix.acc > 20) bits.push('approximate - the fix is ' + d.fix.acc + ' m');
+  if (src === 'hand' && d.fix) bits.push('<button class="link" data-act="backToMe">Back to my location</button>');
+  return '<div class="pin-read"><div>' + lead + ': <b id="pinCoords">' + fmtLatLon(unproject(d.pin)) + '</b></div>' +
+    (bits.length ? '<div class="pin-sub">' + bits.join(' \u00b7 ') + '</div>' : '') + '</div>';
+}
+
+/* One fresh fix, then the browser releases the GPS: getCurrentPosition is a single shot, so
+   nothing keeps watching the reporter after the pin is placed. */
+function useLocation() {
+  if (!navigator.geolocation) {
+    GEOUI = { status: 'error', level: 'bad', msg: 'This browser does not give a page your location. Tap the map to pin the spot instead.' };
+    render();
+    return;
+  }
+  GEOUI = { status: 'locating', level: '', msg: null };
+  render();
+  navigator.geolocation.getCurrentPosition(gotFix, fixFailed, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
+}
+
+function gotFix(pos) {
+  var d = draft();
+  var c = pos.coords;
+  var acc = Math.max(1, Math.round(c.accuracy || 0));
+  if (acc > 100) {
+    /* Too rough to place a report: say so and leave the pin where it is. The badge keeps the
+       last fix that was good enough, so nothing on the map claims this one. */
+    GEOUI = { status: 'poor', level: 'warn', msg: 'The fix is rough: about ' + acc + ' m, ' +
+      (d.pin ? 'so the pin was left where it was. ' : 'too rough to pin a report. ') +
+      'Tap the map, or try again where the sky is open.' };
+    render();
+    return;
+  }
+  d.fix = { lat: c.latitude, lon: c.longitude, acc: acc, at: Date.now() };
+  var p = projectFix(c.latitude, c.longitude);
+  var far = p.metresFromAnchor > 5000;
+  d.fixPoint = p.point;
+  d.pin = p.point.slice();
+  d.pinSource = far ? 'far' : 'gps';
+  d.view = p.point.slice();
+  GEOUI = far
+    ? { status: 'far', level: 'warn', msg: 'You are about ' + (p.metresFromAnchor / 1000).toFixed(1) + ' km from the nearest ward this map covers, so the pin sits in ' + p.zone.name + ', not at your exact spot. Tap the map to correct it.' }
+    : { status: 'ok', level: '', msg: null };
+  save(); render();
+}
+
+function fixFailed(err) {
+  var code = err && err.code;
+  GEOUI = {
+    status: 'error', level: 'bad',
+    msg: code === 1
+      ? 'Location is blocked for this page. Allow location for this site in your browser, or tap the map to pin the spot.'
+      : code === 2
+        ? 'Your phone could not get a location fix just now. Tap the map to pin the spot, or try again.'
+        : 'Getting a location fix took too long. Try again, or tap the map to pin the spot.'
+  };
+  render();
+}
+
 /* ---------- actions ---------- */
 window.onAct = function (act, el, ev) {
   var id = el.getAttribute('data-case');
@@ -351,24 +453,94 @@ window.onAct = function (act, el, ev) {
     c4.record.closedAt = S.simNow;
     c4.events.push({ at: S.simNow, kind: 'close', text: 'Case closed by ' + shortName(c4.acceptedBy || assignee(c4)) + '.' });
     save(); render();
+  } else if (act === 'useLocation') {
+    useLocation();
+  } else if (act === 'backToMe') {
+    var dm = draft();
+    if (dm.fixPoint) {
+      dm.pin = dm.fixPoint.slice();
+      dm.pinSource = 'gps';
+      dm.view = dm.fixPoint.slice();
+      save(); render();
+    }
   }
 };
 
-/* ---------- map taps ---------- */
-window.onMapTap = function (svg, ev) {
+/* ---------- map taps and pin drag ---------- */
+function mapPointFromEvent(svg, ev) {
   var r = svg.getBoundingClientRect();
-  var x = (ev.clientX - r.left) / r.width * MAP.w;
-  var y = (ev.clientY - r.top) / r.height * MAP.h;
+  var vb = svg.viewBox.baseVal;
+  var x = vb.x + (ev.clientX - r.left) / r.width * vb.width;
+  var y = vb.y + (ev.clientY - r.top) / r.height * vb.height;
   x = Math.round(x * 10) / 10; y = Math.round(y * 10) / 10;
+  return [Math.max(0, Math.min(MAP.w, x)), Math.max(0, Math.min(MAP.h, y))];
+}
+
+window.onMapTap = function (svg, ev) {
+  var pt = mapPointFromEvent(svg, ev);
   if (S.route.name === 'report') {
     var d = draft();
-    d.pin = [x, y];
+    d.pin = pt;
+    if (d.pinSource) d.pinSource = 'hand';
     save(); render();
   } else if (S.route.name === 'map') {
-    S.mapProbe = [x, y];
+    S.mapProbe = pt;
     save(); render();
   }
 };
+
+/* Move the pin while a finger or mouse is down: update the marker and the readout in place,
+   because a full re-render mid-drag would rebuild the element under the pointer. */
+function applyPin(svg, pt) {
+  var d = draft();
+  d.pin = pt;
+  var g = svg.querySelector('[data-pin]');
+  if (g) { g.setAttribute('transform', 'translate(' + pt[0] + ' ' + pt[1] + ')'); g.classList.remove('at-me'); }
+  var zone = zoneFor(pt);
+  var w = document.getElementById('pinWard');
+  if (w && zone) w.textContent = zone.name;
+  var cEl = document.getElementById('pinCoords');
+  if (cEl) cEl.textContent = fmtLatLon(unproject(pt));
+}
+
+var dragging = null;
+
+function canDragPin() {
+  return !!(S && S.route && S.route.name === 'report' && draft().step === 2);
+}
+
+document.addEventListener('pointerdown', function (ev) {
+  if (!canDragPin() || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+  var svg = ev.target.closest ? ev.target.closest('[data-map]') : null;
+  if (!svg) return;
+  ev.preventDefault();
+  dragging = { svg: svg, id: ev.pointerId, start: mapPointFromEvent(svg, ev), moved: false };
+  try { svg.setPointerCapture(ev.pointerId); } catch (e) {}
+  applyPin(svg, dragging.start);
+});
+
+document.addEventListener('pointermove', function (ev) {
+  if (!dragging || ev.pointerId !== dragging.id) return;
+  ev.preventDefault();
+  var pt = mapPointFromEvent(dragging.svg, ev);
+  if (Math.hypot(pt[0] - dragging.start[0], pt[1] - dragging.start[1]) > 0.4) dragging.moved = true;
+  applyPin(dragging.svg, pt);
+});
+
+document.addEventListener('pointerup', function (ev) {
+  if (!dragging || ev.pointerId !== dragging.id) return;
+  var moved = dragging.moved;
+  dragging = null;
+  var d = draft();
+  if (moved && d.pinSource) d.pinSource = 'hand';
+  save(); render();
+});
+
+document.addEventListener('pointercancel', function (ev) {
+  if (!dragging || ev.pointerId !== dragging.id) return;
+  dragging = null;
+  save(); render();
+});
 
 /* ---------- form binding ---------- */
 document.addEventListener('input', function (ev) {
